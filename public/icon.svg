@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#15803d"/>
+  <rect x="44" y="44" width="424" height="424" rx="84" stroke="#ffffff" stroke-opacity="0.18" stroke-width="6"/>
+  <!-- Pickleball Paddle -->
+  <g transform="translate(230 256) rotate(-32)">
+    <rect x="-86" y="-138" width="172" height="206" rx="76" fill="#ffffff"/>
+    <rect x="-70" y="-122" width="140" height="174" rx="62" fill="#dcfce7"/>
+    <rect x="-20" y="64" width="40" height="94" rx="14" fill="#0f172a"/>
+    <rect x="-24" y="142" width="48" height="22" rx="8" fill="#166534"/>
+  </g>
+  <!-- Pickleball Ball -->
+  <circle cx="348" cy="176" r="56" fill="#facc15" stroke="#ffffff" stroke-width="8"/>
+  <circle cx="332" cy="160" r="7" fill="#ca8a04"/>
+  <circle cx="364" cy="160" r="7" fill="#ca8a04"/>
+  <circle cx="348" cy="182" r="7" fill="#ca8a04"/>
+  <circle cx="328" cy="192" r="6" fill="#ca8a04"/>
+  <circle cx="368" cy="192" r="6" fill="#ca8a04"/>
+</svg>

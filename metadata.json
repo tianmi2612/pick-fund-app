@@ -1,0 +1,6 @@
+{
+  "name": "Pickleball Fund – Quản Lý Quỹ Pickleball",
+  "description": "Ứng dụng quản lý quỹ nhóm chơi Pickleball đánh đôi: ghi nhận trận đấu, tự động chia tiền thắng thua, thu tiền FIFO, cảnh báo quá hạn, chi quỹ và báo cáo tài chính offline.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
