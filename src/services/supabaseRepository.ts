@@ -738,3 +738,16 @@ export async function rpcSetPublicRead(groupId: string, enabled: boolean) {
   });
   if (error) throw translateRpcError(error);
 }
+
+export async function rpcResetFundData(
+  groupId: string,
+  idempotencyKey = generateId()
+) {
+  ensureOnline();
+  const sb = requireSupabase();
+  const { error } = await sb.rpc('rpc_reset_fund_data', {
+    p_group_id: groupId,
+    p_idempotency_key: idempotencyKey,
+  });
+  if (error) throw translateRpcError(error);
+}

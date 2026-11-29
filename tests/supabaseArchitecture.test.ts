@@ -12,6 +12,7 @@ const sqlRls = fs.readFileSync(path.join(ROOT, 'supabase/migrations/002_rls_and_
 const sqlRpc = fs.readFileSync(path.join(ROOT, 'supabase/migrations/003_rpc_transactions.sql'), 'utf8');
 const sqlRealtime = fs.readFileSync(path.join(ROOT, 'supabase/migrations/004_realtime.sql'), 'utf8');
 const sqlPublicView = fs.readFileSync(path.join(ROOT, 'supabase/migrations/005_public_guest_view.sql'), 'utf8');
+const sqlReset = fs.readFileSync(path.join(ROOT, 'supabase/migrations/006_reset_fund_data.sql'), 'utf8');
 const envExample = fs.readFileSync(path.join(ROOT, '.env.example'), 'utf8');
 
 // 1. All 12 tables exist and use UUID PKs + BIGINT currency + group_id
@@ -89,6 +90,15 @@ assert.ok(setPublicReadBlock, 'rpc_set_public_read must exist in 005_public_gues
 assert.match(setPublicReadBlock[0], /public\.is_group_admin\(p_group_id\)/);
 assert.match(setPublicReadBlock[0], /FROM public\.groups\s+WHERE id = p_group_id\s+FOR UPDATE/);
 assert.doesNotMatch(sqlPublicView, /CREATE POLICY.*ON public\.(profiles|group_members|audit_logs|idempotency_keys)/);
+
+// 5c. Reset fund data RPC enforces ADMIN, locks group row, preserves members/settings, and logs CLEAR_ALL
+const resetBlock = sqlReset.match(/CREATE OR REPLACE FUNCTION public\.rpc_reset_fund_data[\s\S]*?\$\$;/);
+assert.ok(resetBlock, 'rpc_reset_fund_data must exist in 006_reset_fund_data.sql');
+assert.match(resetBlock[0], /public\.is_group_admin\(p_group_id\)/);
+assert.match(resetBlock[0], /FROM public\.groups WHERE id = p_group_id FOR UPDATE/);
+assert.match(resetBlock[0], /'CLEAR_ALL'/);
+assert.doesNotMatch(resetBlock[0], /DELETE FROM public\.(group_members|groups|group_settings|expense_categories|profiles)/);
+assert.match(sqlReset, /GRANT EXECUTE ON FUNCTION public\.rpc_reset_fund_data\(UUID, TEXT\) TO authenticated;/);
 
 // 6. Frontend and .env.example never expose service_role secret key
 assert.doesNotMatch(envExample, /^[^#]*SERVICE_ROLE/im);

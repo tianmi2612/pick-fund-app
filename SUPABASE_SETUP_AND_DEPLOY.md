@@ -15,13 +15,14 @@ Tài liệu này hướng dẫn từng bước đưa ứng dụng **PICKLEBALL F
 
 ## Bước 2: Chạy các file SQL Migration trong SQL Editor
 
-Vào **SQL Editor** trên thanh bên trái Supabase Dashboard, nhấn **New query** và chạy lần lượt **5 file** theo đúng thứ tự sau:
+Vào **SQL Editor** trên thanh bên trái Supabase Dashboard, nhấn **New query** và chạy lần lượt **6 file** theo đúng thứ tự sau:
 
 1. `supabase/migrations/001_schema.sql` — Tạo 12 bảng (`groups`, `profiles`, `group_members`, `group_settings`, `matches`, `obligations`, `payments`, `payment_allocations`, `expense_categories`, `expenses`, `audit_logs`, `idempotency_keys`), khóa ngoại, chỉ mục, ràng buộc số nguyên `BIGINT` và trigger tự tạo `profiles`.
 2. `supabase/migrations/002_rls_and_security.sql` — Bật Row Level Security (RLS) cho toàn bộ bảng và áp dụng chính sách phân quyền chặt chẽ (`ADMIN` ghi qua RPC, `MEMBER` chỉ xem được nợ & lịch sử thanh toán của chính mình, chặn truy cập trực tiếp `idempotency_keys`).
 3. `supabase/migrations/003_rpc_transactions.sql` — Cài đặt các hàm RPC giao dịch nguyên tử (`FOR UPDATE`, kiểm tra idempotency, tự động phân bổ FIFO, kiểm tra số dư quỹ lịch sử không bao giờ âm, ghi `audit_logs`, và công cụ nhập dữ liệu chuyển đổi JSON).
 4. `supabase/migrations/004_realtime.sql` — Bật `REPLICA IDENTITY FULL` và đăng ký các bảng vào `supabase_realtime` để đồng bộ đa thiết bị theo thời gian thực.
 5. `supabase/migrations/005_public_guest_view.sql` — Bật chế độ **Xem công khai không cần đăng nhập (chỉ xem)** cho cả nhóm: thành viên mở link vào thẳng trang chủ xem số dư, trận đấu, công nợ và chi quỹ; chỉ Quản trị viên (`ADMIN`) cần đăng nhập để thêm/sửa/xóa.
+6. `supabase/migrations/006_reset_fund_data.sql` — Cài đặt hàm `rpc_reset_fund_data` (chỉ ADMIN) để xóa sạch toàn bộ dữ liệu thu, chi, trận đấu khi muốn nhập lại từ đầu (giữ nguyên thành viên, tài khoản liên kết và danh mục chi).
 
 ---
 

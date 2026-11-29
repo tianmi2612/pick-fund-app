@@ -10,13 +10,15 @@ import {
   MinusCircle,
   Plus,
   Receipt,
+  Trash2,
   Trophy,
   UserPlus,
   Wallet,
 } from 'lucide-react';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { MemberAvatar } from '../components/MemberAvatar';
 import { useToast } from '../components/ToastContext';
-import { rpcCreateMember } from '../services/supabaseRepository';
+import { rpcCreateMember, rpcResetFundData } from '../services/supabaseRepository';
 import {
   DailyPaymentStatus,
   FundSummary,
@@ -26,6 +28,7 @@ import {
 } from '../types/domain';
 import { formatSignedVND, formatVND } from '../utils/currency';
 import { formatDateTimeVN, formatDateVN } from '../utils/date';
+import { generateId } from '../utils/id';
 
 interface DashboardPageProps {
   groupId: string;
@@ -91,6 +94,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [addingMember, setAddingMember] = useState(false);
   const [newMemberName, setNewMemberName] = useState('');
   const [isSavingMember, setIsSavingMember] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const [resetIdempotencyKey, setResetIdempotencyKey] = useState(() => generateId());
 
   const visibleMembers =
     isAdmin || isGuest
@@ -118,6 +124,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
+  const handleConfirmResetFund = async () => {
+    if (!isAdmin || isResetting) return;
+    setIsResetting(true);
+    try {
+      await rpcResetFundData(groupId, resetIdempotencyKey);
+      await onSuccessSync?.();
+      showToast('Đã xóa toàn bộ dữ liệu thu chi. Bạn có thể nhập lại từ đầu.', 'success');
+      setConfirmResetOpen(false);
+      setResetIdempotencyKey(generateId());
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể xóa dữ liệu thu chi.', 'error');
+    } finally {
+      setIsResetting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Primary Hero Balance & Quick Actions */}
@@ -136,7 +158,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
 
           {isAdmin && (
-            <div className="grid grid-cols-3 sm:flex sm:flex-wrap gap-2.5 shrink-0">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={onOpenAddMatch}
@@ -160,6 +182,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               >
                 <Receipt className="h-4 w-4 shrink-0" />
                 <span>CHI QUỸ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetIdempotencyKey(generateId());
+                  setConfirmResetOpen(true);
+                }}
+                title="Xóa toàn bộ dữ liệu thu chi để nhập lại từ đầu"
+                className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-950/40 border border-white/25 px-4 py-2.5 text-sm font-bold text-white hover:bg-red-700/80 hover:border-red-200/50 transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="h-4 w-4 shrink-0" />
+                <span>CLEAR DATA</span>
               </button>
             </div>
           )}
@@ -560,6 +594,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           )}
         </section>
       </div>
+
+      {isAdmin && (
+        <ConfirmDialog
+          open={confirmResetOpen}
+          title="Xác nhận xóa toàn bộ dữ liệu thu chi"
+          message={`Thao tác này sẽ xóa sạch toàn bộ Trận đấu, Nghĩa vụ đóng tiền, Giao dịch thu tiền (hiện có ${formatVND(
+            fundSummary.totalCollected
+          )}) và Khoản chi quỹ (hiện có ${formatVND(
+            fundSummary.totalExpenses
+          )}) để bạn nhập lại từ đầu. Danh sách thành viên, tài khoản quản trị và danh mục chi vẫn được giữ nguyên. Bạn có chắc chắn muốn xóa không?`}
+          confirmLabel="Xóa toàn bộ thu chi"
+          cancelLabel="Hủy"
+          danger
+          isBusy={isResetting}
+          onConfirm={handleConfirmResetFund}
+          onCancel={() => {
+            if (!isResetting) setConfirmResetOpen(false);
+          }}
+        />
+      )}
     </div>
   );
 };
