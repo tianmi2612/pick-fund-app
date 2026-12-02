@@ -20,6 +20,8 @@ const SETTINGS: AppSettings = {
   id: 'default',
   winnerFeePerPerson: 5000,
   loserFeePerPerson: 10000,
+  lateFeeAmount: 20000,
+  absentFeeAmount: 50000,
   overdueCalendarDays: 2,
   timezone: 'Asia/Ho_Chi_Minh',
   schemaVersion: 1,
@@ -311,6 +313,145 @@ function makeMatch(
   const tampered = JSON.parse(JSON.stringify(backup));
   tampered.data.payments[0].amount = 999999;
   assert.throws(() => validateBackupPayload(tampered));
+}
+
+// Test 21: Custom winner/loser fees in group settings
+{
+  const customSettings: AppSettings = {
+    ...SETTINGS,
+    winnerFeePerPerson: 15000,
+    loserFeePerPerson: 25000,
+  };
+  const match = makeMatch('match-custom-1', '2026-11-15', 1, ['m-A', 'm-B'], ['m-C', 'm-D'], 'B');
+  const obs = buildMatchObligations(match, customSettings);
+  assert.equal(obs.reduce((s, o) => s + o.amount, 0), 80000); // 15k*2 + 25k*2
+  assert.equal(obs.find((o) => o.memberId === 'm-C')?.amount, 15000);
+  assert.equal(obs.find((o) => o.memberId === 'm-A')?.amount, 25000);
+
+  // Zero winner fee (winner pays nothing, loser pays 20k)
+  const winnerFreeSettings: AppSettings = {
+    ...SETTINGS,
+    winnerFeePerPerson: 0,
+    loserFeePerPerson: 20000,
+  };
+  const obsFree = buildMatchObligations(match, winnerFreeSettings);
+  assert.equal(obsFree.find((o) => o.memberId === 'm-C')?.amount, 0);
+  assert.equal(obsFree.find((o) => o.memberId === 'm-A')?.amount, 20000);
+}
+
+// Test 22: Late fee & absence fee isolation from match FIFO debt, cashflow, and backup
+{
+  const match = makeMatch('match-pen-1', '2026-11-10', 1, ['m-A', 'm-B'], ['m-C', 'm-D'], 'A');
+  const matchObs = buildMatchObligations(match, SETTINGS);
+
+  // Member A has 5.000đ match debt (unpaid), AND pays a 20.000đ LATE_FEE + 50.000đ ABSENT_FEE
+  const lateOb: Obligation = {
+    id: 'ob-late-1',
+    matchId: null,
+    memberId: 'm-A',
+    sourceType: 'LATE_FEE',
+    occurredDate: '2026-11-12',
+    note: 'Đi trễ',
+    amount: 20000,
+    remainingAmount: 20000,
+    createdAt: '2026-11-12T18:00:00+07:00',
+  };
+  const absentOb: Obligation = {
+    id: 'ob-absent-1',
+    matchId: null,
+    memberId: 'm-A',
+    sourceType: 'ABSENT_FEE',
+    occurredDate: '2026-11-14',
+    note: 'Bỏ buổi',
+    amount: 50000,
+    remainingAmount: 50000,
+    createdAt: '2026-11-14T18:00:00+07:00',
+  };
+  const latePay: Payment = {
+    id: 'pay-late-1',
+    memberId: 'm-A',
+    amount: 20000,
+    paidAt: '2026-11-12T18:00:00+07:00',
+    note: 'Đi trễ',
+    paymentType: 'LATE_FEE',
+    linkedObligationId: lateOb.id,
+    createdAt: '2026-11-12T18:00:00+07:00',
+    updatedAt: '2026-11-12T18:00:00+07:00',
+  };
+  const absentPay: Payment = {
+    id: 'pay-absent-1',
+    memberId: 'm-A',
+    amount: 50000,
+    paidAt: '2026-11-14T18:00:00+07:00',
+    note: 'Bỏ buổi',
+    paymentType: 'ABSENT_FEE',
+    linkedObligationId: absentOb.id,
+    createdAt: '2026-11-14T18:00:00+07:00',
+    updatedAt: '2026-11-14T18:00:00+07:00',
+  };
+
+  const aObs = [...matchObs.filter((o) => o.memberId === 'm-A'), lateOb, absentOb];
+  const fifoA = recomputeMemberFifo(aObs, [latePay, absentPay], new Map([[match.id, match]]), 'A');
+
+  // Penalty payments must NOT pay off m-A's 5.000đ match debt!
+  const updatedMatchObA = fifoA.updatedObligations.find((o) => o.matchId === match.id);
+  const updatedLateObA = fifoA.updatedObligations.find((o) => o.id === lateOb.id);
+  const updatedAbsentObA = fifoA.updatedObligations.find((o) => o.id === absentOb.id);
+  assert.equal(updatedMatchObA?.remainingAmount, 5000);
+  assert.equal(updatedLateObA?.remainingAmount, 0);
+  assert.equal(updatedAbsentObA?.remainingAmount, 0);
+
+  const allObs = [
+    ...matchObs.filter((o) => o.memberId !== 'm-A'),
+    ...fifoA.updatedObligations,
+  ];
+  const summary = calculateFundSummary(allObs, [latePay, absentPay], [], 0);
+  assert.equal(summary.totalCollected, 70000);
+  assert.equal(summary.fundBalance, 70000);
+  assert.equal(summary.totalObligated, 100000); // 30k match + 20k late + 50k absent
+  assert.equal(summary.totalDebt, 30000);
+
+  // Overdue summary must handle nullable matchId obligations cleanly
+  const memberResult = computeMemberFinancialSummaries(
+    MEMBERS,
+    [match],
+    allObs,
+    [latePay, absentPay],
+    SETTINGS,
+    '2026-11-15'
+  );
+  const summaryA = memberResult.summaries.find((s) => s.member.id === 'm-A');
+  assert.equal(summaryA?.totalDebt, 5000);
+  assert.equal(summaryA?.overdueAmount, 5000);
+
+  // Period cashflow report and backup validation must work with penalty obligations
+  const report = computePeriodCashflowReport(
+    '2026-11-12',
+    '2026-11-15',
+    [latePay, absentPay],
+    [],
+    allObs,
+    fifoA.allocations,
+    [match]
+  );
+  assert.equal(report.periodInflow, 70000);
+  assert.equal(report.closingBalance, 70000);
+  assert.equal(report.closingDebt, 30000);
+
+  const backup = buildBackupPayload({
+    members: MEMBERS,
+    matches: [match],
+    obligations: allObs,
+    payments: [latePay, absentPay],
+    paymentAllocations: fifoA.allocations,
+    expenses: [],
+    expenseCategories: CATEGORIES,
+    settings: [SETTINGS],
+    auditLogs: [],
+  });
+  const validated = validateBackupPayload(backup);
+  assert.equal(validated.summary.fundBalance, 70000);
+  assert.equal(validated.summary.totalDebt, 30000);
 }
 
 console.log('ALL PICKLEBALL FUND DOMAIN TESTS PASSED');

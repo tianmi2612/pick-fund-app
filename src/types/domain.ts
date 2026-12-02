@@ -52,10 +52,15 @@ export interface Match {
   updatedAt: string;
 }
 
+export type PaymentType = 'MATCH' | 'LATE_FEE' | 'ABSENT_FEE';
+
 export interface Obligation {
   id: string;
-  matchId: string;
+  matchId: string | null;
   memberId: string;
+  sourceType?: PaymentType;
+  occurredDate?: string; // YYYY-MM-DD for non-match penalties
+  note?: string;
   amount: number; // Integer VND
   remainingAmount: number; // Integer VND
   createdAt: string;
@@ -67,6 +72,8 @@ export interface Payment {
   amount: number; // Integer VND
   paidAt: string; // ISO datetime string
   note: string;
+  paymentType?: PaymentType;
+  linkedObligationId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -100,6 +107,8 @@ export interface AppSettings {
   id: string; // 'default'
   winnerFeePerPerson: number;
   loserFeePerPerson: number;
+  lateFeeAmount: number;
+  absentFeeAmount: number;
   overdueCalendarDays: number;
   timezone: string;
   schemaVersion: number;

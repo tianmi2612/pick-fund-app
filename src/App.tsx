@@ -40,7 +40,7 @@ import {
   LegacyIndexedDbStatus,
 } from './services/legacyIndexedDb';
 import { signOutAccount } from './services/supabaseRepository';
-import { Match, Payment, RealtimeSyncStatus } from './types/domain';
+import { Match, Payment, PaymentType, RealtimeSyncStatus } from './types/domain';
 import { downloadTextFile } from './utils/csv';
 import { formatTimestampForFilename } from './utils/date';
 
@@ -264,7 +264,7 @@ function NoPublicGroupScreen({
             Chưa tìm thấy nhóm quỹ công khai
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Nếu bạn mới cài đặt cơ sở dữ liệu, hãy chạy đủ 5 file migration (001 đến 005), tạo tài khoản Quản trị viên và chạy <code className="font-mono text-xs">bootstrap_first_admin.sql</code>. Nếu nhóm đã tắt chế độ xem công khai, hãy đăng nhập tài khoản thành viên/ADMIN.
+            Nếu bạn mới cài đặt cơ sở dữ liệu, hãy chạy đủ 7 file migration (001 đến 007), tạo tài khoản Quản trị viên và chạy <code className="font-mono text-xs">bootstrap_first_admin.sql</code>. Nếu nhóm đã tắt chế độ xem công khai, hãy đăng nhập tài khoản thành viên/ADMIN.
           </p>
         </div>
 
@@ -326,6 +326,7 @@ function PickleballAppShell() {
 
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [paymentMemberId, setPaymentMemberId] = useState<string | undefined>(undefined);
+  const [paymentTypeInit, setPaymentTypeInit] = useState<PaymentType>('MATCH');
   const [editingPayment, setEditingPayment] = useState<Payment | null>(null);
 
   const [detailMemberId, setDetailMemberId] = useState<string | null>(null);
@@ -388,10 +389,11 @@ function PickleballAppShell() {
     setMatchModalOpen(true);
   };
 
-  const openCollectPayment = (memberId?: string) => {
+  const openCollectPayment = (memberId?: string, initialPaymentType: PaymentType = 'MATCH') => {
     if (!snapshot.isAdmin) return;
     setEditingPayment(null);
     setPaymentMemberId(memberId);
+    setPaymentTypeInit(initialPaymentType);
     setPaymentModalOpen(true);
   };
 
@@ -399,6 +401,7 @@ function PickleballAppShell() {
     if (!snapshot.isAdmin) return;
     setEditingPayment(p);
     setPaymentMemberId(p.memberId);
+    setPaymentTypeInit(p.paymentType ?? 'MATCH');
     setPaymentModalOpen(true);
   };
 
@@ -845,7 +848,9 @@ function PickleballAppShell() {
             open={paymentModalOpen}
             groupId={groupId}
             initialMemberId={paymentMemberId}
+            initialPaymentType={paymentTypeInit}
             editingPayment={editingPayment}
+            settings={snapshot.settings}
             summaries={snapshot.memberSummaries}
             obligations={snapshot.obligations}
             matches={snapshot.matches}
@@ -854,6 +859,7 @@ function PickleballAppShell() {
               setPaymentModalOpen(false);
               setEditingPayment(null);
               setPaymentMemberId(undefined);
+              setPaymentTypeInit('MATCH');
             }}
           />
         </>
@@ -870,7 +876,7 @@ function PickleballAppShell() {
         obligations={snapshot.obligations}
         payments={snapshot.payments}
         paymentAllocations={snapshot.paymentAllocations}
-        onQuickCollect={(mId) => openCollectPayment(mId)}
+        onQuickCollect={(mId, pType) => openCollectPayment(mId, pType)}
         onSuccessSync={snapshot.refreshAll}
         onClose={() => setDetailMemberId(null)}
       />

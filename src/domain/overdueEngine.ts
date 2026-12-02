@@ -65,8 +65,8 @@ export function computeMemberFinancialSummaries(
 
   let todayObligatedTotal = 0;
   for (const ob of obligations) {
-    const m = matchMap.get(ob.matchId);
-    if (m?.matchDate === referenceDateStr) {
+    const obDate = (ob.matchId ? matchMap.get(ob.matchId)?.matchDate : undefined) ?? ob.occurredDate;
+    if (obDate === referenceDateStr) {
       todayObligatedTotal += ob.amount;
     }
   }
@@ -96,9 +96,10 @@ export function computeMemberFinancialSummaries(
     const totalPaid = memberPayments.reduce((sum, p) => sum + p.amount, 0);
     const totalDebt = totalObligated - totalPaid;
 
-    const todayObs = memberObligations.filter(
-      (ob) => matchMap.get(ob.matchId)?.matchDate === referenceDateStr
-    );
+    const todayObs = memberObligations.filter((ob) => {
+      const obDate = (ob.matchId ? matchMap.get(ob.matchId)?.matchDate : undefined) ?? ob.occurredDate;
+      return obDate === referenceDateStr;
+    });
     const todayObligated = todayObs.reduce((sum, ob) => sum + ob.amount, 0);
     const todayRemaining = todayObs.reduce((sum, ob) => sum + ob.remainingAmount, 0);
     const todayStatus = computeDailyPaymentStatus(todayObs);
@@ -109,9 +110,9 @@ export function computeMemberFinancialSummaries(
     );
 
     const overdueObs = sortedUnpaid.filter((ob) => {
-      const m = matchMap.get(ob.matchId);
-      if (!m) return false;
-      const elapsedDays = calendarDaysBetween(m.matchDate, referenceDateStr);
+      const obDate = (ob.matchId ? matchMap.get(ob.matchId)?.matchDate : undefined) ?? ob.occurredDate;
+      if (!obDate) return false;
+      const elapsedDays = calendarDaysBetween(obDate, referenceDateStr);
       return elapsedDays > settings.overdueCalendarDays;
     });
 
@@ -121,8 +122,9 @@ export function computeMemberFinancialSummaries(
 
     if (overdueObs.length > 0 && overdueAmount > 0) {
       const oldestOb = overdueObs[0];
-      const oldestMatch = matchMap.get(oldestOb.matchId)!;
-      const elapsedDays = calendarDaysBetween(oldestMatch.matchDate, referenceDateStr);
+      const oldestMatch = oldestOb.matchId ? matchMap.get(oldestOb.matchId) : undefined;
+      const oldestDate = oldestMatch?.matchDate ?? oldestOb.occurredDate ?? referenceDateStr;
+      const elapsedDays = calendarDaysBetween(oldestDate, referenceDateStr);
       maxOverdueDays = elapsedDays - settings.overdueCalendarDays;
       severity = getOverdueSeverity(maxOverdueDays);
 
@@ -134,8 +136,8 @@ export function computeMemberFinancialSummaries(
           memberActive: member.active,
           overdueAmount,
           oldestObligationId: oldestOb.id,
-          oldestMatchDate: oldestMatch.matchDate,
-          oldestMatchNumber: oldestMatch.matchNumber,
+          oldestMatchDate: oldestDate,
+          oldestMatchNumber: oldestMatch?.matchNumber ?? 0,
           overdueDays: maxOverdueDays,
           severity,
         });

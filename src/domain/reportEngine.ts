@@ -98,8 +98,8 @@ export function computePeriodCashflowReport(
 
   let obligatedUpToEnd = 0;
   for (const ob of obligations) {
-    const m = matchMap.get(ob.matchId);
-    if (m && m.matchDate <= endDate) {
+    const obDate = (ob.matchId ? matchMap.get(ob.matchId)?.matchDate : undefined) ?? ob.occurredDate;
+    if (obDate && obDate <= endDate) {
       obligatedUpToEnd += ob.amount;
     }
   }
@@ -108,8 +108,10 @@ export function computePeriodCashflowReport(
   for (const alloc of allocations) {
     const p = paymentMap.get(alloc.paymentId);
     const ob = obligationById.get(alloc.obligationId);
-    const m = ob ? matchMap.get(ob.matchId) : undefined;
-    if (p && m && m.matchDate <= endDate && toVNDateString(p.paidAt) <= endDate) {
+    const obDate = ob
+      ? (ob.matchId ? matchMap.get(ob.matchId)?.matchDate : undefined) ?? ob.occurredDate
+      : undefined;
+    if (p && obDate && obDate <= endDate && toVNDateString(p.paidAt) <= endDate) {
       paidForThoseObligationsUpToEnd += alloc.allocatedAmount;
     }
   }

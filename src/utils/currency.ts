@@ -27,3 +27,10 @@ export function assertPositiveIntVND(amount: number, label = 'Số tiền'): num
   }
   return amount;
 }
+
+export function assertNonNegativeIntVND(amount: number, label = 'Số tiền'): number {
+  if (!Number.isSafeInteger(amount) || amount < 0) {
+    throw new Error(`${label} phải là số nguyên VNĐ lớn hơn hoặc bằng 0.`);
+  }
+  return amount;
+}

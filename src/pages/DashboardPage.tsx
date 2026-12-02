@@ -24,6 +24,7 @@ import {
   FundSummary,
   MemberFinancialSummary,
   OverdueAlert,
+  PaymentType,
   RecentTransactionItem,
 } from '../types/domain';
 import { formatSignedVND, formatVND } from '../utils/currency';
@@ -41,7 +42,7 @@ interface DashboardPageProps {
   overdueAlerts: OverdueAlert[];
   recentTransactions: RecentTransactionItem[];
   onOpenAddMatch: () => void;
-  onOpenCollectPayment: (memberId?: string) => void;
+  onOpenCollectPayment: (memberId?: string, initialPaymentType?: PaymentType) => void;
   onOpenAddExpense: () => void;
   onOpenMemberDetail: (memberId: string) => void;
   onSuccessSync?: () => Promise<void>;
@@ -510,12 +511,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     {isAdmin && (
                       <button
                         type="button"
-                        disabled={s.totalDebt <= 0}
-                        onClick={() => onOpenCollectPayment(s.member.id)}
-                        className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 whitespace-nowrap"
+                        onClick={() =>
+                          onOpenCollectPayment(s.member.id, s.totalDebt > 0 ? 'MATCH' : 'LATE_FEE')
+                        }
+                        className={`flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold whitespace-nowrap ${
+                          s.totalDebt > 0
+                            ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                            : 'border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/70'
+                        }`}
                       >
                         <Wallet className="h-3.5 w-3.5" />
-                        <span>Thu tiền</span>
+                        <span>{s.totalDebt > 0 ? 'Thu tiền' : 'Thu phạt'}</span>
                       </button>
                     )}
                   </div>

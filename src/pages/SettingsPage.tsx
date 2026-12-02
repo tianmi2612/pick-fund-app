@@ -36,6 +36,7 @@ import {
   rpcCreateMember,
   rpcImportLegacyBackup,
   rpcSetPublicRead,
+  rpcUpdateGroupSettings,
   rpcUpdateMember,
 } from '../services/supabaseRepository';
 import {
@@ -53,7 +54,7 @@ import {
   Payment,
   PaymentAllocation,
 } from '../types/domain';
-import { formatVND } from '../utils/currency';
+import { formatVND, parseVNDInput } from '../utils/currency';
 import { downloadTextFile } from '../utils/csv';
 import { formatDateTimeVN, formatTimestampForFilename } from '../utils/date';
 import { generateId } from '../utils/id';
@@ -127,6 +128,27 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   } | null>(null);
   const [importBusy, setImportBusy] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+
+  const [winnerFeeInput, setWinnerFeeInput] = useState(String(settings.winnerFeePerPerson));
+  const [loserFeeInput, setLoserFeeInput] = useState(String(settings.loserFeePerPerson));
+  const [lateFeeInput, setLateFeeInput] = useState(String(settings.lateFeeAmount));
+  const [absentFeeInput, setAbsentFeeInput] = useState(String(settings.absentFeeAmount));
+  const [overdueDaysInput, setOverdueDaysInput] = useState(String(settings.overdueCalendarDays));
+  const [savingRules, setSavingRules] = useState(false);
+
+  useEffect(() => {
+    setWinnerFeeInput(String(settings.winnerFeePerPerson));
+    setLoserFeeInput(String(settings.loserFeePerPerson));
+    setLateFeeInput(String(settings.lateFeeAmount));
+    setAbsentFeeInput(String(settings.absentFeeAmount));
+    setOverdueDaysInput(String(settings.overdueCalendarDays));
+  }, [
+    settings.winnerFeePerPerson,
+    settings.loserFeePerPerson,
+    settings.lateFeeAmount,
+    settings.absentFeeAmount,
+    settings.overdueCalendarDays,
+  ]);
 
   const linkMap = useMemo(
     () => new Map(memberLinks.map((l) => [l.memberId, l])),
@@ -299,6 +321,48 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       showToast(err instanceof Error ? err.message : 'Không thể cập nhật chế độ xem công khai.', 'error');
     } finally {
       setTogglingPublicRead(false);
+    }
+  };
+
+  const parsedWinnerFee = parseVNDInput(winnerFeeInput);
+  const parsedLoserFee = parseVNDInput(loserFeeInput);
+  const parsedLateFee = parseVNDInput(lateFeeInput);
+  const parsedAbsentFee = parseVNDInput(absentFeeInput);
+  const parsedOverdueDays = Math.min(365, Math.max(0, Number.parseInt(overdueDaysInput || '0', 10) || 0));
+
+  const rulesDirty =
+    parsedWinnerFee !== settings.winnerFeePerPerson ||
+    parsedLoserFee !== settings.loserFeePerPerson ||
+    parsedLateFee !== settings.lateFeeAmount ||
+    parsedAbsentFee !== settings.absentFeeAmount ||
+    parsedOverdueDays !== settings.overdueCalendarDays;
+
+  const handleResetRuleInputs = () => {
+    setWinnerFeeInput(String(settings.winnerFeePerPerson));
+    setLoserFeeInput(String(settings.loserFeePerPerson));
+    setLateFeeInput(String(settings.lateFeeAmount));
+    setAbsentFeeInput(String(settings.absentFeeAmount));
+    setOverdueDaysInput(String(settings.overdueCalendarDays));
+  };
+
+  const handleSaveRules = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || savingRules) return;
+    setSavingRules(true);
+    try {
+      await rpcUpdateGroupSettings(groupId, {
+        winnerFeePerPerson: parsedWinnerFee,
+        loserFeePerPerson: parsedLoserFee,
+        lateFeeAmount: parsedLateFee,
+        absentFeeAmount: parsedAbsentFee,
+        overdueCalendarDays: parsedOverdueDays,
+      });
+      await onRefreshAll();
+      showToast('Đã lưu quy tắc tài chính mới.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể cập nhật quy tắc tài chính.', 'error');
+    } finally {
+      setSavingRules(false);
     }
   };
 
@@ -680,35 +744,156 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           )}
 
           <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 mb-2">
-              Quy tắc tài chính hiện hành
-            </h3>
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
-                <p className="text-slate-500 dark:text-slate-400">Đội thắng</p>
-                <p className="mt-0.5 font-mono-num font-bold text-slate-900 dark:text-slate-100">
-                  {formatVND(settings.winnerFeePerPerson)} / người
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Quy tắc tài chính
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {isAdmin
+                    ? 'Chỉnh sửa mức thu đội thắng/thua, mức phạt mặc định và thời hạn nộp'
+                    : 'Quy định thu quỹ và mức phạt hiện hành của nhóm'}
                 </p>
               </div>
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
-                <p className="text-slate-500 dark:text-slate-400">Đội thua</p>
-                <p className="mt-0.5 font-mono-num font-bold text-slate-900 dark:text-slate-100">
-                  {formatVND(settings.loserFeePerPerson)} / người
-                </p>
-              </div>
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
-                <p className="text-slate-500 dark:text-slate-400">Thời hạn nộp</p>
-                <p className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
-                  D đến D+{settings.overdueCalendarDays} (quá hạn D+3)
-                </p>
-              </div>
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
-                <p className="text-slate-500 dark:text-slate-400">Múi giờ & Phiên bản</p>
-                <p className="mt-0.5 font-mono-num font-semibold text-slate-900 dark:text-slate-100">
-                  {settings.timezone} · v{settings.schemaVersion}
-                </p>
-              </div>
+              <span className="text-xs font-mono-num text-slate-500 dark:text-slate-400 shrink-0">
+                {settings.timezone} · v{settings.schemaVersion}
+              </span>
             </div>
+
+            {isAdmin ? (
+              <form onSubmit={handleSaveRules} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                      Tiền đội thắng / người (VNĐ)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={winnerFeeInput === '' ? '' : parsedWinnerFee.toLocaleString('vi-VN')}
+                      onChange={(e) => setWinnerFeeInput(e.target.value.replace(/[^\d]/g, ''))}
+                      placeholder="5.000"
+                      className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-mono-num font-bold text-slate-900 dark:text-slate-100 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                      Tiền đội thua / người (VNĐ)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={loserFeeInput === '' ? '' : parsedLoserFee.toLocaleString('vi-VN')}
+                      onChange={(e) => setLoserFeeInput(e.target.value.replace(/[^\d]/g, ''))}
+                      placeholder="10.000"
+                      className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-mono-num font-bold text-slate-900 dark:text-slate-100 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                      Phạt đi trễ mặc định (VNĐ)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={lateFeeInput === '' ? '' : parsedLateFee.toLocaleString('vi-VN')}
+                      onChange={(e) => setLateFeeInput(e.target.value.replace(/[^\d]/g, ''))}
+                      placeholder="20.000"
+                      className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-mono-num font-bold text-slate-900 dark:text-slate-100 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                      Phạt bỏ buổi mặc định (VNĐ)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={absentFeeInput === '' ? '' : parsedAbsentFee.toLocaleString('vi-VN')}
+                      onChange={(e) => setAbsentFeeInput(e.target.value.replace(/[^\d]/g, ''))}
+                      placeholder="50.000"
+                      className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-mono-num font-bold text-slate-900 dark:text-slate-100 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                      Số ngày cho phép nộp trước quá hạn
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={365}
+                      step={1}
+                      value={overdueDaysInput}
+                      onChange={(e) => setOverdueDaysInput(e.target.value)}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm font-mono-num font-bold text-slate-900 dark:text-slate-100 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-2.5 text-xs text-slate-600 dark:text-slate-300">
+                    Tổng phát sinh mỗi trận:{' '}
+                    <strong className="font-mono-num text-emerald-700 dark:text-emerald-400">
+                      {formatVND(parsedWinnerFee * 2 + parsedLoserFee * 2)}
+                    </strong>{' '}
+                    · Quá hạn từ D+{parsedOverdueDays + 1}
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Mức thắng/thua mới áp dụng cho các trận đấu tạo mới hoặc sửa từ thời điểm lưu; các trận đã chốt trước đó giữ nguyên số tiền đã ghi nhận.
+                </p>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  {rulesDirty && (
+                    <button
+                      type="button"
+                      onClick={handleResetRuleInputs}
+                      disabled={savingRules}
+                      className="min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      Hoàn tác
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={savingRules || !rulesDirty}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>{savingRules ? 'Đang lưu...' : 'Lưu quy tắc tài chính'}</span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
+                  <p className="text-slate-500 dark:text-slate-400">Đội thắng</p>
+                  <p className="mt-0.5 font-mono-num font-bold text-slate-900 dark:text-slate-100">
+                    {formatVND(settings.winnerFeePerPerson)} / người
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
+                  <p className="text-slate-500 dark:text-slate-400">Đội thua</p>
+                  <p className="mt-0.5 font-mono-num font-bold text-slate-900 dark:text-slate-100">
+                    {formatVND(settings.loserFeePerPerson)} / người
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
+                  <p className="text-slate-500 dark:text-slate-400">Phạt đi trễ / Bỏ buổi</p>
+                  <p className="mt-0.5 font-mono-num font-bold text-slate-900 dark:text-slate-100">
+                    {formatVND(settings.lateFeeAmount)} / {formatVND(settings.absentFeeAmount)}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
+                  <p className="text-slate-500 dark:text-slate-400">Thời hạn nộp</p>
+                  <p className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
+                    D đến D+{settings.overdueCalendarDays} (quá hạn D+{settings.overdueCalendarDays + 1})
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
         </section>
       </div>

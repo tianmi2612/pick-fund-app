@@ -13,6 +13,10 @@ const sqlRpc = fs.readFileSync(path.join(ROOT, 'supabase/migrations/003_rpc_tran
 const sqlRealtime = fs.readFileSync(path.join(ROOT, 'supabase/migrations/004_realtime.sql'), 'utf8');
 const sqlPublicView = fs.readFileSync(path.join(ROOT, 'supabase/migrations/005_public_guest_view.sql'), 'utf8');
 const sqlReset = fs.readFileSync(path.join(ROOT, 'supabase/migrations/006_reset_fund_data.sql'), 'utf8');
+const sqlSettingsPenalties = fs.readFileSync(
+  path.join(ROOT, 'supabase/migrations/007_settings_and_penalties.sql'),
+  'utf8'
+);
 const envExample = fs.readFileSync(path.join(ROOT, '.env.example'), 'utf8');
 
 // 1. All 12 tables exist and use UUID PKs + BIGINT currency + group_id
@@ -100,6 +104,34 @@ assert.match(resetBlock[0], /'CLEAR_ALL'/);
 assert.doesNotMatch(resetBlock[0], /DELETE FROM public\.(group_members|groups|group_settings|expense_categories|profiles)/);
 assert.match(sqlReset, /GRANT EXECUTE ON FUNCTION public\.rpc_reset_fund_data\(UUID, TEXT\) TO authenticated;/);
 
+// 5d. Migration 007: editable group settings + late/absent penalties security checks
+assert.match(sqlSettingsPenalties, /ADD COLUMN IF NOT EXISTS late_fee_amount BIGINT/);
+assert.match(sqlSettingsPenalties, /ADD COLUMN IF NOT EXISTS absent_fee_amount BIGINT/);
+assert.match(sqlSettingsPenalties, /CHECK \(source_type IN \('MATCH', 'LATE_FEE', 'ABSENT_FEE'\)\)/);
+assert.match(sqlSettingsPenalties, /CHECK \(payment_type IN \('MATCH', 'LATE_FEE', 'ABSENT_FEE'\)\)/);
+
+for (const fnName of ['rpc_update_group_settings', 'rpc_create_payment', 'rpc_update_payment', 'rpc_delete_payment']) {
+  const fnBlock = sqlSettingsPenalties.match(
+    new RegExp(`CREATE OR REPLACE FUNCTION public\\.${fnName}[\\s\\S]*?\\$\\$;`)
+  );
+  assert.ok(fnBlock, `${fnName} must exist in 007_settings_and_penalties.sql`);
+  assert.match(fnBlock[0], /public\.is_group_admin\(p_group_id\)/, `${fnName} must enforce ADMIN`);
+  assert.match(fnBlock[0], /FROM public\.groups WHERE id = p_group_id FOR UPDATE/, `${fnName} must lock group row`);
+}
+assert.match(
+  sqlSettingsPenalties,
+  /GRANT EXECUTE ON FUNCTION public\.rpc_update_group_settings\(UUID, BIGINT, BIGINT, BIGINT, BIGINT, INT\) TO authenticated;/
+);
+assert.match(
+  sqlSettingsPenalties,
+  /GRANT EXECUTE ON FUNCTION public\.rpc_create_payment\(UUID, UUID, BIGINT, TIMESTAMPTZ, TEXT, TEXT, TEXT\) TO authenticated;/
+);
+const publicSnap007 = sqlSettingsPenalties.match(
+  /CREATE OR REPLACE FUNCTION public\.rpc_get_public_group_snapshot[\s\S]*?\$\$;/
+);
+assert.ok(publicSnap007, 'rpc_get_public_group_snapshot must be updated in 007_settings_and_penalties.sql');
+assert.doesNotMatch(publicSnap007[0], /user_id|email|profiles|audit_logs|idempotency_keys|'role'/);
+
 // 6. Frontend and .env.example never expose service_role secret key
 assert.doesNotMatch(envExample, /^[^#]*SERVICE_ROLE/im);
 assert.match(envExample, /VITE_SUPABASE_URL=/);
@@ -127,6 +159,8 @@ for (const file of walkFiles(path.join(ROOT, 'src'))) {
     id: 'default',
     winnerFeePerPerson: 5000,
     loserFeePerPerson: 10000,
+    lateFeeAmount: 20000,
+    absentFeeAmount: 50000,
     overdueCalendarDays: 2,
     timezone: 'Asia/Ho_Chi_Minh',
     schemaVersion: 1,

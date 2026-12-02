@@ -54,7 +54,7 @@ export const SetupRequiredPage: React.FC = () => {
             <li>
               Tạo dự án tại <strong>supabase.com</strong> và chạy lần lượt các file SQL trong thư mục{' '}
               <code className="font-mono text-xs bg-slate-200 dark:bg-slate-800 px-1.5 py-0.5 rounded">
-                supabase/migrations/001..006
+                supabase/migrations/001..007
               </code>{' '}
               bằng <strong>SQL Editor</strong>.
             </li>

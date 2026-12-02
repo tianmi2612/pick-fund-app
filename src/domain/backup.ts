@@ -139,9 +139,11 @@ export function validateBackupPayload(raw: unknown): {
 
   const obligationMap = new Map<string, Obligation>();
   for (const ob of obligations) {
+    const isMatchOb = (ob?.sourceType ?? 'MATCH') === 'MATCH';
+    const hasValidTarget = isMatchOb ? Boolean(ob?.matchId && matchIds.has(ob.matchId)) : ob?.matchId == null;
     if (
       !ob?.id ||
-      !matchIds.has(ob.matchId) ||
+      !hasValidTarget ||
       !memberIds.has(ob.memberId) ||
       !Number.isSafeInteger(ob.amount) ||
       ob.amount < 0 ||

@@ -3,10 +3,12 @@ import { Check, X } from 'lucide-react';
 import { sortObligationsFifo } from '../domain/fifoEngine';
 import { rpcCreatePayment, rpcUpdatePayment } from '../services/supabaseRepository';
 import {
+  AppSettings,
   Match,
   MemberFinancialSummary,
   Obligation,
   Payment,
+  PaymentType,
 } from '../types/domain';
 import { formatVND, parseVNDInput } from '../utils/currency';
 import {
@@ -21,7 +23,9 @@ interface QuickPaymentModalProps {
   open: boolean;
   groupId: string;
   initialMemberId?: string;
+  initialPaymentType?: PaymentType;
   editingPayment?: Payment | null;
+  settings: AppSettings;
   summaries: MemberFinancialSummary[];
   obligations: Obligation[];
   matches: Match[];
@@ -29,11 +33,23 @@ interface QuickPaymentModalProps {
   onClose: () => void;
 }
 
+const PAYMENT_TYPE_OPTIONS: Array<{
+  id: PaymentType;
+  label: string;
+  shortDesc: string;
+}> = [
+  { id: 'MATCH', label: 'Tiền trận đấu', shortDesc: 'Trừ công nợ trận đấu theo FIFO' },
+  { id: 'LATE_FEE', label: 'Phạt đi trễ', shortDesc: 'Ghi nhận trực tiếp vào quỹ' },
+  { id: 'ABSENT_FEE', label: 'Phạt bỏ buổi', shortDesc: 'Ghi nhận trực tiếp vào quỹ' },
+];
+
 export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
   open,
   groupId,
   initialMemberId,
+  initialPaymentType = 'MATCH',
   editingPayment,
+  settings,
   summaries,
   obligations,
   matches,
@@ -41,6 +57,7 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
   onClose,
 }) => {
   const { showToast } = useToast();
+  const [paymentType, setPaymentType] = useState<PaymentType>('MATCH');
   const [memberId, setMemberId] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [paidAtInput, setPaidAtInput] = useState('');
@@ -49,6 +66,16 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const getDefaultPenaltyAmount = (type: PaymentType): string => {
+    if (type === 'LATE_FEE') {
+      return settings.lateFeeAmount > 0 ? String(settings.lateFeeAmount) : '';
+    }
+    if (type === 'ABSENT_FEE') {
+      return settings.absentFeeAmount > 0 ? String(settings.absentFeeAmount) : '';
+    }
+    return '';
+  };
+
   useEffect(() => {
     if (!open) return;
     setErrorMsg(null);
@@ -56,24 +83,35 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
     setIdempotencyKey(generateId());
 
     if (editingPayment) {
+      setPaymentType(editingPayment.paymentType ?? 'MATCH');
       setMemberId(editingPayment.memberId);
       setAmountInput(String(editingPayment.amount));
       setPaidAtInput(toVNLocalDateTimeInput(editingPayment.paidAt));
       setNote(editingPayment.note);
     } else {
-      const firstDebtor =
+      const nextType: PaymentType = initialPaymentType ?? 'MATCH';
+      setPaymentType(nextType);
+      const preferredMember =
         summaries.find((s) => s.member.id === initialMemberId) ??
-        summaries.find((s) => s.totalDebt > 0) ??
-        summaries[0];
-      const chosenId = initialMemberId || firstDebtor?.member.id || '';
+        (nextType === 'MATCH'
+          ? summaries.find((s) => s.totalDebt > 0) ?? summaries[0]
+          : summaries.find((s) => s.member.active) ?? summaries[0]);
+      const chosenId = initialMemberId || preferredMember?.member.id || '';
       setMemberId(chosenId);
-      const chosenSummary = summaries.find((s) => s.member.id === chosenId);
-      setAmountInput(chosenSummary && chosenSummary.totalDebt > 0 ? String(chosenSummary.totalDebt) : '');
+
+      if (nextType === 'MATCH') {
+        const chosenSummary = summaries.find((s) => s.member.id === chosenId);
+        setAmountInput(
+          chosenSummary && chosenSummary.totalDebt > 0 ? String(chosenSummary.totalDebt) : ''
+        );
+      } else {
+        setAmountInput(getDefaultPenaltyAmount(nextType));
+      }
       setPaidAtInput(toVNLocalDateTimeInput());
       setNote('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialMemberId, editingPayment]);
+  }, [open, initialMemberId, initialPaymentType, editingPayment]);
 
   const selectedSummary = useMemo(
     () => summaries.find((s) => s.member.id === memberId),
@@ -81,22 +119,36 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
   );
 
   const numericAmount = parseVNDInput(amountInput);
+  const isPenaltyMode = paymentType !== 'MATCH';
 
-  // Maximum allowed when creating = totalDebt; when editing = totalDebt + editingPayment.amount
+  // Maximum allowed only applies to MATCH payments (no overpayment beyond match debt).
+  // Penalties create a 1-to-1 obligation + payment and can always be collected.
   const maxPayable = useMemo(() => {
     if (!selectedSummary) return 0;
-    if (editingPayment && editingPayment.memberId === selectedSummary.member.id) {
+    if (paymentType !== 'MATCH') return Number.MAX_SAFE_INTEGER;
+    if (
+      editingPayment &&
+      editingPayment.paymentType === 'MATCH' &&
+      editingPayment.memberId === selectedSummary.member.id
+    ) {
       return selectedSummary.totalDebt + editingPayment.amount;
     }
     return selectedSummary.totalDebt;
-  }, [selectedSummary, editingPayment]);
+  }, [selectedSummary, editingPayment, paymentType]);
 
-  // Live FIFO preview for new payments
+  // Live FIFO preview for new MATCH payments
   const fifoPreview = useMemo(() => {
-    if (!memberId || numericAmount <= 0 || editingPayment) return [];
+    if (!memberId || numericAmount <= 0 || editingPayment || paymentType !== 'MATCH') {
+      return [];
+    }
     const matchMap = new Map(matches.map((m) => [m.id, m]));
     const unpaidObs = sortObligationsFifo(
-      obligations.filter((o) => o.memberId === memberId && o.remainingAmount > 0),
+      obligations.filter(
+        (o) =>
+          o.memberId === memberId &&
+          o.remainingAmount > 0 &&
+          (o.sourceType ?? 'MATCH') === 'MATCH'
+      ),
       matchMap
     );
 
@@ -113,24 +165,37 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
       if (rem <= 0) break;
       const alloc = Math.min(rem, ob.remainingAmount);
       rem -= alloc;
-      const m = matchMap.get(ob.matchId);
+      const m = ob.matchId ? matchMap.get(ob.matchId) : undefined;
       rows.push({
         obligationId: ob.id,
-        matchDate: m?.matchDate ?? '',
+        matchDate: m?.matchDate ?? ob.occurredDate ?? '',
         matchNumber: m?.matchNumber ?? 1,
         allocated: alloc,
         remainingAfter: ob.remainingAmount - alloc,
       });
     }
     return rows;
-  }, [memberId, numericAmount, editingPayment, obligations, matches]);
+  }, [memberId, numericAmount, editingPayment, paymentType, obligations, matches]);
 
   if (!open) return null;
+
+  const handlePaymentTypeChange = (nextType: PaymentType) => {
+    if (editingPayment) return;
+    setPaymentType(nextType);
+    setErrorMsg(null);
+    if (nextType === 'MATCH') {
+      setAmountInput(
+        selectedSummary && selectedSummary.totalDebt > 0 ? String(selectedSummary.totalDebt) : ''
+      );
+    } else {
+      setAmountInput(getDefaultPenaltyAmount(nextType));
+    }
+  };
 
   const handleMemberChange = (nextId: string) => {
     setMemberId(nextId);
     setErrorMsg(null);
-    if (!editingPayment) {
+    if (!editingPayment && paymentType === 'MATCH') {
       const s = summaries.find((item) => item.member.id === nextId);
       setAmountInput(s && s.totalDebt > 0 ? String(s.totalDebt) : '');
     }
@@ -149,9 +214,9 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
       setErrorMsg('Số tiền thanh toán phải lớn hơn 0đ.');
       return;
     }
-    if (numericAmount > maxPayable) {
+    if (paymentType === 'MATCH' && numericAmount > maxPayable) {
       setErrorMsg(
-        `Số tiền thu (${formatVND(numericAmount)}) vượt quá công nợ tối đa có thể thu (${formatVND(maxPayable)}). Hệ thống không hỗ trợ trả trước.`
+        `Số tiền thu (${formatVND(numericAmount)}) vượt quá công nợ trận đấu tối đa có thể thu (${formatVND(maxPayable)}). Hệ thống không hỗ trợ trả trước tiền trận.`
       );
       return;
     }
@@ -170,7 +235,12 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
           },
           idempotencyKey
         );
-        showToast('Đã cập nhật giao dịch thu tiền và phân bổ lại FIFO.', 'success');
+        showToast(
+          editingPayment.paymentType === 'MATCH'
+            ? 'Đã cập nhật giao dịch thu tiền và phân bổ lại FIFO.'
+            : 'Đã cập nhật khoản thu tiền phạt.',
+          'success'
+        );
       } else {
         await rpcCreatePayment(
           groupId,
@@ -179,10 +249,17 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
             amount: numericAmount,
             paidAt: paidAtIso,
             note,
+            paymentType,
           },
           idempotencyKey
         );
-        showToast(`Đã thu ${formatVND(numericAmount)} thành công.`, 'success');
+        const successLabel =
+          paymentType === 'LATE_FEE'
+            ? `Đã thu phạt đi trễ ${formatVND(numericAmount)} thành công.`
+            : paymentType === 'ABSENT_FEE'
+            ? `Đã thu phạt bỏ buổi ${formatVND(numericAmount)} thành công.`
+            : `Đã thu ${formatVND(numericAmount)} thành công.`;
+        showToast(successLabel, 'success');
       }
       await onSuccessSync?.();
       onClose();
@@ -195,6 +272,13 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
       setIsSubmitting(false);
     }
   };
+
+  const currentTypeOption = PAYMENT_TYPE_OPTIONS.find((opt) => opt.id === paymentType);
+  const canSubmit =
+    !isSubmitting &&
+    Boolean(memberId) &&
+    numericAmount > 0 &&
+    (paymentType !== 'MATCH' || maxPayable > 0);
 
   return (
     <div
@@ -226,6 +310,52 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
             </div>
           )}
 
+          {/* Payment Type Selector */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
+              Loại khoản thu
+            </label>
+            {editingPayment ? (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {currentTypeOption?.label ?? 'Tiền trận đấu'}
+                <span className="ml-2 text-xs font-normal text-slate-500 dark:text-slate-400">
+                  · {currentTypeOption?.shortDesc}
+                </span>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-2">
+                  {PAYMENT_TYPE_OPTIONS.map((opt) => {
+                    const isSelected = paymentType === opt.id;
+                    const activeStyle =
+                      opt.id === 'MATCH'
+                        ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
+                        : opt.id === 'LATE_FEE'
+                        ? 'border-amber-600 bg-amber-600 text-white shadow-xs'
+                        : 'border-red-600 bg-red-600 text-white shadow-xs';
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handlePaymentTypeChange(opt.id)}
+                        className={`min-h-[42px] rounded-xl border px-2.5 py-2 text-xs font-bold transition-colors whitespace-nowrap ${
+                          isSelected
+                            ? activeStyle
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  {currentTypeOption?.shortDesc}
+                </p>
+              </>
+            )}
+          </div>
+
           <div>
             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
               Thành viên nộp tiền
@@ -240,15 +370,20 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
               <option value="">-- Chọn thành viên --</option>
               {summaries.map((s) => (
                 <option key={s.member.id} value={s.member.id}>
-                  {s.member.name} (Nợ: {formatVND(s.totalDebt)}
-                  {!s.member.active ? ' · Ngừng hoạt động' : ''})
+                  {s.member.name}
+                  {paymentType === 'MATCH'
+                    ? ` (Nợ: ${formatVND(s.totalDebt)})`
+                    : s.totalDebt > 0
+                    ? ` (Nợ trận: ${formatVND(s.totalDebt)})`
+                    : ''}
+                  {!s.member.active ? ' · Ngừng hoạt động' : ''}
                 </option>
               ))}
             </select>
             {selectedSummary && (
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
                 <span>
-                  Tổng nợ hiện tại:{' '}
+                  Nợ trận đấu hiện tại:{' '}
                   <strong className="font-mono-num text-slate-900 dark:text-slate-100">
                     {formatVND(selectedSummary.totalDebt)}
                   </strong>
@@ -266,11 +401,11 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
           </div>
 
           <div>
-            <div className="flex items-center justify-between mb-1.5">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
               <label className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                Số tiền thanh toán (VNĐ)
+                {isPenaltyMode ? 'Số tiền phạt (VNĐ)' : 'Số tiền thanh toán (VNĐ)'}
               </label>
-              {!editingPayment && selectedSummary && selectedSummary.totalDebt > 0 && (
+              {!editingPayment && paymentType === 'MATCH' && selectedSummary && selectedSummary.totalDebt > 0 && (
                 <div className="flex items-center gap-2">
                   {selectedSummary.overdueAmount > 0 &&
                     selectedSummary.overdueAmount < selectedSummary.totalDebt && (
@@ -291,13 +426,31 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
                   </button>
                 </div>
               )}
+              {!editingPayment && paymentType === 'LATE_FEE' && settings.lateFeeAmount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setAmountInput(String(settings.lateFeeAmount))}
+                  className="text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline"
+                >
+                  Mức mặc định ({formatVND(settings.lateFeeAmount)})
+                </button>
+              )}
+              {!editingPayment && paymentType === 'ABSENT_FEE' && settings.absentFeeAmount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setAmountInput(String(settings.absentFeeAmount))}
+                  className="text-xs font-semibold text-red-600 dark:text-red-400 hover:underline"
+                >
+                  Mức mặc định ({formatVND(settings.absentFeeAmount)})
+                </button>
+              )}
             </div>
             <input
               type="text"
               inputMode="numeric"
               value={numericAmount > 0 ? numericAmount.toLocaleString('vi-VN') : ''}
               onChange={(e) => setAmountInput(e.target.value.replace(/[^\d]/g, ''))}
-              placeholder="Ví dụ: 25.000"
+              placeholder={isPenaltyMode ? 'Ví dụ: 20.000' : 'Ví dụ: 25.000'}
               required
               className="w-full min-h-[48px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-lg font-mono-num font-bold text-slate-900 dark:text-slate-100 focus:border-emerald-600 focus:outline-none"
             />
@@ -324,12 +477,18 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
               type="text"
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Ví dụ: Chuyển khoản Vietcombank / Tiền mặt"
+              placeholder={
+                paymentType === 'LATE_FEE'
+                  ? 'Ví dụ: Đi trễ 20 phút buổi đánh tối thứ 4'
+                  : paymentType === 'ABSENT_FEE'
+                  ? 'Ví dụ: Bỏ buổi không báo trước'
+                  : 'Ví dụ: Chuyển khoản Vietcombank / Tiền mặt'
+              }
               className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-sm text-slate-900 dark:text-slate-100 focus:border-emerald-600 focus:outline-none"
             />
           </div>
 
-          {fifoPreview.length > 0 && (
+          {!editingPayment && paymentType === 'MATCH' && fifoPreview.length > 0 && (
             <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/30 p-3.5">
               <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200 mb-2">
                 Dự kiến phân bổ tự động theo FIFO (cũ nhất trước)
@@ -350,6 +509,12 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
             </div>
           )}
 
+          {!editingPayment && isPenaltyMode && numericAmount > 0 && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/30 p-3.5 text-xs text-amber-900 dark:text-amber-200">
+              Khoản thu <strong>{currentTypeOption?.label.toLowerCase()}</strong> ({formatVND(numericAmount)}) sẽ cộng thẳng vào số dư quỹ hiện tại và không cấn trừ vào công nợ các trận đấu.
+            </div>
+          )}
+
           <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
             <button
               type="button"
@@ -361,11 +526,19 @@ export const QuickPaymentModal: React.FC<QuickPaymentModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting || maxPayable <= 0}
+              disabled={!canSubmit}
               className="min-h-[46px] inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-6 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Check className="h-4 w-4" />
-              <span>{isSubmitting ? 'Đang thu...' : 'Xác nhận thu tiền'}</span>
+              <span>
+                {isSubmitting
+                  ? 'Đang thu...'
+                  : paymentType === 'LATE_FEE' && !editingPayment
+                  ? 'Thu phạt đi trễ'
+                  : paymentType === 'ABSENT_FEE' && !editingPayment
+                  ? 'Thu phạt bỏ buổi'
+                  : 'Xác nhận thu tiền'}
+              </span>
             </button>
           </div>
         </form>

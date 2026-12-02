@@ -14,6 +14,7 @@ import {
   Obligation,
   Payment,
   PaymentAllocation,
+  PaymentType,
 } from '../types/domain';
 import { formatVND } from '../utils/currency';
 import { formatDateTimeVN, formatDateVN } from '../utils/date';
@@ -32,7 +33,7 @@ interface MemberDetailModalProps {
   obligations: Obligation[];
   payments: Payment[];
   paymentAllocations: PaymentAllocation[];
-  onQuickCollect: (memberId: string) => void;
+  onQuickCollect: (memberId: string, paymentType?: PaymentType) => void;
   onSuccessSync?: () => Promise<void>;
   onClose: () => void;
 }
@@ -117,7 +118,7 @@ export const MemberDetailModal: React.FC<MemberDetailModalProps> = ({
 
   const memberObsByMatch = new Map<string, Obligation>();
   for (const ob of obligations) {
-    if (ob.memberId === member.id) {
+    if (ob.memberId === member.id && ob.matchId) {
       memberObsByMatch.set(ob.matchId, ob);
     }
   }
@@ -439,18 +440,32 @@ export const MemberDetailModal: React.FC<MemberDetailModalProps> = ({
                   </div>
                 </div>
 
-                {isAdmin && summary.totalDebt > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onQuickCollect(member.id);
-                    }}
-                    className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800"
-                  >
-                    <Wallet className="h-4 w-4" />
-                    <span>Thu tiền ngay ({formatVND(summary.totalDebt)})</span>
-                  </button>
+                {isAdmin && (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {summary.totalDebt > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onQuickCollect(member.id, 'MATCH');
+                        }}
+                        className="flex-1 min-h-[46px] flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 whitespace-nowrap"
+                      >
+                        <Wallet className="h-4 w-4" />
+                        <span>Thu tiền ngay ({formatVND(summary.totalDebt)})</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onQuickCollect(member.id, 'LATE_FEE');
+                      }}
+                      className="min-h-[46px] flex-1 sm:flex-none flex items-center justify-center gap-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-2.5 text-sm font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/70 whitespace-nowrap"
+                    >
+                      <span>Thu phạt đi trễ / bỏ buổi</span>
+                    </button>
+                  </div>
                 )}
               </>
             )}
@@ -527,7 +542,17 @@ export const MemberDetailModal: React.FC<MemberDetailModalProps> = ({
                         <div className="flex items-center justify-between gap-3">
                           <div>
                             <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                              {formatDateTimeVN(p.paidAt)}
+                              <span>
+                                {p.paymentType === 'LATE_FEE'
+                                  ? 'Phạt đi trễ'
+                                  : p.paymentType === 'ABSENT_FEE'
+                                  ? 'Phạt bỏ buổi'
+                                  : 'Thu tiền trận đấu'}
+                              </span>
+                              <span className="font-normal text-slate-500 dark:text-slate-400">
+                                {' '}
+                                · {formatDateTimeVN(p.paidAt)}
+                              </span>
                             </p>
                             {p.note && (
                               <p className="text-xs text-slate-500 dark:text-slate-400">{p.note}</p>
@@ -541,11 +566,23 @@ export const MemberDetailModal: React.FC<MemberDetailModalProps> = ({
                           <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 px-3 py-2 space-y-1 text-xs text-slate-500 dark:text-slate-400">
                             {allocs.map((a) => {
                               const ob = obligationMap.get(a.obligationId);
-                              const m = ob ? matchMap.get(ob.matchId) : undefined;
+                              const m = ob?.matchId ? matchMap.get(ob.matchId) : undefined;
                               return (
                                 <div key={a.id} className="flex justify-between">
                                   <span>
-                                    Phân bổ: {m ? `${formatDateVN(m.matchDate)} (Trận #${m.matchNumber})` : 'Khoản nợ'}
+                                    {ob?.sourceType === 'LATE_FEE'
+                                      ? `Khoản phạt đi trễ · Ngày ${formatDateVN(
+                                          ob.occurredDate ?? ob.createdAt.slice(0, 10)
+                                        )}`
+                                      : ob?.sourceType === 'ABSENT_FEE'
+                                      ? `Khoản phạt bỏ buổi · Ngày ${formatDateVN(
+                                          ob.occurredDate ?? ob.createdAt.slice(0, 10)
+                                        )}`
+                                      : `Phân bổ: ${
+                                          m
+                                            ? `${formatDateVN(m.matchDate)} (Trận #${m.matchNumber})`
+                                            : 'Khoản nợ'
+                                        }`}
                                   </span>
                                   <span className="font-mono-num">{formatVND(a.allocatedAmount)}</span>
                                 </div>

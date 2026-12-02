@@ -46,6 +46,8 @@ const EMPTY_SETTINGS: AppSettings = {
   id: 'default',
   winnerFeePerPerson: 5000,
   loserFeePerPerson: 10000,
+  lateFeeAmount: 20000,
+  absentFeeAmount: 50000,
   overdueCalendarDays: 2,
   timezone: 'Asia/Ho_Chi_Minh',
   schemaVersion: 1,
@@ -331,6 +333,11 @@ export function useSupabaseFund(): SupabaseFundState {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'expense_categories', filter: `group_id=eq.${activeGroup.groupId}` },
         () => triggerDebouncedSync('Danh mục chi vừa được cập nhật')
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'group_settings', filter: `group_id=eq.${activeGroup.groupId}` },
+        () => triggerDebouncedSync('Quy tắc tài chính vừa được cập nhật')
       );
 
     if (!isGuest) {
@@ -433,15 +440,29 @@ export function useSupabaseFund(): SupabaseFundState {
     const memberMap = new Map(raw.members.map((m) => [m.id, m]));
     const catMap = new Map(raw.expenseCategories.map((c) => [c.id, c]));
 
-    const inflowItems: RecentTransactionItem[] = raw.payments.map((p) => ({
-      id: `in-${p.id}`,
-      type: 'INFLOW',
-      amount: p.amount,
-      timestamp: p.paidAt,
-      dateStr: toVNDateString(p.paidAt),
-      title: `Thu tiền · ${memberMap.get(p.memberId)?.name ?? 'Thành viên'}`,
-      subtitle: p.note || 'Thanh toán quỹ sân',
-    }));
+    const inflowItems: RecentTransactionItem[] = raw.payments.map((p) => {
+      const typeLabel =
+        p.paymentType === 'LATE_FEE'
+          ? 'Phạt đi trễ'
+          : p.paymentType === 'ABSENT_FEE'
+          ? 'Phạt bỏ buổi'
+          : 'Thu tiền';
+      const defaultSubtitle =
+        p.paymentType === 'LATE_FEE'
+          ? 'Nộp phạt đi trễ'
+          : p.paymentType === 'ABSENT_FEE'
+          ? 'Nộp phạt bỏ buổi'
+          : 'Thanh toán quỹ sân';
+      return {
+        id: `in-${p.id}`,
+        type: 'INFLOW',
+        amount: p.amount,
+        timestamp: p.paidAt,
+        dateStr: toVNDateString(p.paidAt),
+        title: `${typeLabel} · ${memberMap.get(p.memberId)?.name ?? 'Thành viên'}`,
+        subtitle: p.note || defaultSubtitle,
+      };
+    });
 
     const outflowItems: RecentTransactionItem[] = raw.expenses.map((e) => ({
       id: `out-${e.id}`,

@@ -176,7 +176,8 @@ export const QuickMatchModal: React.FC<QuickMatchModalProps> = ({
         showToast('Đã cập nhật kết quả trận đấu và tính lại công nợ.', 'success');
       } else {
         await rpcCreateMatch(groupId, payload, idempotencyKey);
-        showToast('Đã lưu kết quả trận đấu (+30.000đ phát sinh).', 'success');
+        const totalMatchFee = settings.winnerFeePerPerson * 2 + settings.loserFeePerPerson * 2;
+        showToast(`Đã lưu kết quả trận đấu (+${formatVND(totalMatchFee)} phát sinh).`, 'success');
       }
       await onSuccessSync?.();
       onClose();

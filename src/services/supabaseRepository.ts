@@ -17,9 +17,10 @@ import {
   Obligation,
   Payment,
   PaymentAllocation,
+  PaymentType,
   PublicGroupOption,
 } from '../types/domain';
-import { assertPositiveIntVND } from '../utils/currency';
+import { assertNonNegativeIntVND, assertPositiveIntVND } from '../utils/currency';
 import { isValidDateStr } from '../utils/date';
 import { generateId } from '../utils/id';
 
@@ -156,11 +157,11 @@ export async function fetchGroupSnapshot(
       .order('match_number', { ascending: false }),
     sb
       .from('obligations')
-      .select('id, match_id, member_id, amount, remaining_amount, created_at')
+      .select('id, match_id, member_id, source_type, occurred_date, note, amount, remaining_amount, created_at')
       .eq('group_id', groupId),
     sb
       .from('payments')
-      .select('id, member_id, amount, paid_at, note, created_at, updated_at')
+      .select('id, member_id, amount, paid_at, note, payment_type, linked_obligation_id, created_at, updated_at')
       .eq('group_id', groupId)
       .order('paid_at', { ascending: false }),
     sb
@@ -179,7 +180,7 @@ export async function fetchGroupSnapshot(
       .order('created_at', { ascending: true }),
     sb
       .from('group_settings')
-      .select('group_id, winner_fee_per_person, loser_fee_per_person, overdue_calendar_days, timezone, schema_version')
+      .select('group_id, winner_fee_per_person, loser_fee_per_person, late_fee_amount, absent_fee_amount, overdue_calendar_days, timezone, schema_version')
       .eq('group_id', groupId)
       .maybeSingle(),
     sb.rpc('rpc_get_fund_overview', { p_group_id: groupId }),
@@ -237,8 +238,11 @@ export async function fetchGroupSnapshot(
 
   const obligations: Obligation[] = (obligationsRes.data ?? []).map((r) => ({
     id: r.id,
-    matchId: r.match_id,
+    matchId: r.match_id ?? null,
     memberId: r.member_id,
+    sourceType: (r.source_type ?? 'MATCH') as PaymentType,
+    occurredDate: r.occurred_date ?? undefined,
+    note: r.note ?? '',
     amount: Number(r.amount),
     remainingAmount: Number(r.remaining_amount),
     createdAt: r.created_at,
@@ -250,6 +254,8 @@ export async function fetchGroupSnapshot(
     amount: Number(r.amount),
     paidAt: r.paid_at,
     note: r.note ?? '',
+    paymentType: (r.payment_type ?? 'MATCH') as PaymentType,
+    linkedObligationId: r.linked_obligation_id ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   }));
@@ -284,6 +290,8 @@ export async function fetchGroupSnapshot(
     id: groupId,
     winnerFeePerPerson: Number(sRow?.winner_fee_per_person ?? 5000),
     loserFeePerPerson: Number(sRow?.loser_fee_per_person ?? 10000),
+    lateFeeAmount: Number(sRow?.late_fee_amount ?? 20000),
+    absentFeeAmount: Number(sRow?.absent_fee_amount ?? 50000),
     overdueCalendarDays: Number(sRow?.overdue_calendar_days ?? 2),
     timezone: sRow?.timezone ?? 'Asia/Ho_Chi_Minh',
     schemaVersion: Number(sRow?.schema_version ?? 1),
@@ -378,8 +386,11 @@ export async function fetchPublicGroupSnapshot(
     })),
     obligations: rawObligations.map((r) => ({
       id: String(r.id),
-      matchId: String(r.matchId),
+      matchId: r.matchId ? String(r.matchId) : null,
       memberId: String(r.memberId),
+      sourceType: (r.sourceType ?? 'MATCH') as PaymentType,
+      occurredDate: r.occurredDate ? String(r.occurredDate) : undefined,
+      note: String(r.note ?? ''),
       amount: Number(r.amount),
       remainingAmount: Number(r.remainingAmount),
       createdAt: String(r.createdAt ?? ''),
@@ -390,6 +401,8 @@ export async function fetchPublicGroupSnapshot(
       amount: Number(r.amount),
       paidAt: String(r.paidAt),
       note: String(r.note ?? ''),
+      paymentType: (r.paymentType ?? 'MATCH') as PaymentType,
+      linkedObligationId: r.linkedObligationId ? String(r.linkedObligationId) : null,
       createdAt: String(r.createdAt ?? ''),
       updatedAt: String(r.updatedAt ?? ''),
     })),
@@ -419,6 +432,8 @@ export async function fetchPublicGroupSnapshot(
       id: groupId,
       winnerFeePerPerson: Number(sRow.winnerFeePerPerson ?? 5000),
       loserFeePerPerson: Number(sRow.loserFeePerPerson ?? 10000),
+      lateFeeAmount: Number(sRow.lateFeeAmount ?? 20000),
+      absentFeeAmount: Number(sRow.absentFeeAmount ?? 50000),
       overdueCalendarDays: Number(sRow.overdueCalendarDays ?? 2),
       timezone: String(sRow.timezone ?? 'Asia/Ho_Chi_Minh'),
       schemaVersion: Number(sRow.schemaVersion ?? 1),
@@ -568,7 +583,7 @@ export async function rpcDeleteMatch(
 
 export async function rpcCreatePayment(
   groupId: string,
-  input: { memberId: string; amount: number; paidAt: string; note?: string },
+  input: { memberId: string; amount: number; paidAt: string; note?: string; paymentType?: PaymentType },
   idempotencyKey = generateId()
 ) {
   assertPositiveIntVND(input.amount, 'Số tiền thanh toán');
@@ -581,6 +596,7 @@ export async function rpcCreatePayment(
     p_paid_at: input.paidAt,
     p_note: input.note?.trim() ?? '',
     p_idempotency_key: idempotencyKey,
+    p_payment_type: input.paymentType ?? 'MATCH',
   });
   if (error) throw translateRpcError(error);
 }
@@ -735,6 +751,46 @@ export async function rpcSetPublicRead(groupId: string, enabled: boolean) {
   const { error } = await sb.rpc('rpc_set_public_read', {
     p_group_id: groupId,
     p_enabled: enabled,
+  });
+  if (error) throw translateRpcError(error);
+}
+
+export async function rpcUpdateGroupSettings(
+  groupId: string,
+  input: {
+    winnerFeePerPerson: number;
+    loserFeePerPerson: number;
+    lateFeeAmount?: number;
+    absentFeeAmount?: number;
+    overdueCalendarDays?: number;
+  }
+) {
+  assertNonNegativeIntVND(input.winnerFeePerPerson, 'Tiền đội thắng');
+  assertNonNegativeIntVND(input.loserFeePerPerson, 'Tiền đội thua');
+  if (input.lateFeeAmount !== undefined) {
+    assertNonNegativeIntVND(input.lateFeeAmount, 'Mức phạt đi trễ');
+  }
+  if (input.absentFeeAmount !== undefined) {
+    assertNonNegativeIntVND(input.absentFeeAmount, 'Mức phạt bỏ buổi');
+  }
+  if (
+    input.overdueCalendarDays !== undefined &&
+    (!Number.isSafeInteger(input.overdueCalendarDays) ||
+      input.overdueCalendarDays < 0 ||
+      input.overdueCalendarDays > 365)
+  ) {
+    throw new Error('Số ngày cho phép nộp phải từ 0 đến 365 ngày.');
+  }
+
+  ensureOnline();
+  const sb = requireSupabase();
+  const { error } = await sb.rpc('rpc_update_group_settings', {
+    p_group_id: groupId,
+    p_winner_fee_per_person: input.winnerFeePerPerson,
+    p_loser_fee_per_person: input.loserFeePerPerson,
+    p_late_fee_amount: input.lateFeeAmount ?? null,
+    p_absent_fee_amount: input.absentFeeAmount ?? null,
+    p_overdue_calendar_days: input.overdueCalendarDays ?? null,
   });
   if (error) throw translateRpcError(error);
 }

@@ -12,10 +12,10 @@ export function sortObligationsFifo(
   matchMap: Map<string, Match>
 ): Obligation[] {
   return [...obligations].sort((a, b) => {
-    const matchA = matchMap.get(a.matchId);
-    const matchB = matchMap.get(b.matchId);
-    const dateA = matchA?.matchDate ?? '9999-99-99';
-    const dateB = matchB?.matchDate ?? '9999-99-99';
+    const matchA = a.matchId ? matchMap.get(a.matchId) : undefined;
+    const matchB = b.matchId ? matchMap.get(b.matchId) : undefined;
+    const dateA = matchA?.matchDate ?? a.occurredDate ?? '9999-99-99';
+    const dateB = matchB?.matchDate ?? b.occurredDate ?? '9999-99-99';
     if (dateA !== dateB) return dateA.localeCompare(dateB);
 
     const numA = matchA?.matchNumber ?? Number.MAX_SAFE_INTEGER;
@@ -37,7 +37,8 @@ export function sortPaymentsChronologically(payments: Payment[]): Payment[] {
 /**
  * Deterministically recomputes all FIFO PaymentAllocations and Obligation.remainingAmount
  * for a single member from source obligations and payments.
- * Throws an explicit error if total collected exceeds total obligated.
+ * Penalty payments (LATE_FEE / ABSENT_FEE) allocate 1-to-1 to their linked obligation
+ * so they never consume or alter match debt FIFO ordering.
  */
 export function recomputeMemberFifo(
   memberObligations: Obligation[],
@@ -45,12 +46,18 @@ export function recomputeMemberFifo(
   matchMap: Map<string, Match>,
   memberName = 'thành viên'
 ): FifoRecomputeResult {
-  const totalObligated = memberObligations.reduce((sum, ob) => sum + ob.amount, 0);
-  const totalPaid = memberPayments.reduce((sum, p) => sum + p.amount, 0);
+  const matchObs = memberObligations.filter((ob) => (ob.sourceType ?? 'MATCH') === 'MATCH');
+  const matchPayments = memberPayments.filter((p) => (p.paymentType ?? 'MATCH') === 'MATCH');
+  const penaltyPayments = memberPayments.filter(
+    (p) => p.paymentType === 'LATE_FEE' || p.paymentType === 'ABSENT_FEE'
+  );
 
-  if (totalPaid > totalObligated) {
+  const totalMatchObligated = matchObs.reduce((sum, ob) => sum + ob.amount, 0);
+  const totalMatchPaid = matchPayments.reduce((sum, p) => sum + p.amount, 0);
+
+  if (totalMatchPaid > totalMatchObligated) {
     throw new Error(
-      `Thao tác bị chặn: Tổng tiền đã thu của ${memberName} (${formatVND(totalPaid)}) lớn hơn tổng nghĩa vụ phải đóng (${formatVND(totalObligated)}). Vui lòng sửa hoặc hủy giao dịch thu tiền liên quan trước.`
+      `Thao tác bị chặn: Tổng tiền đã thu của ${memberName} (${formatVND(totalMatchPaid)}) lớn hơn tổng nghĩa vụ phải đóng (${formatVND(totalMatchObligated)}). Vui lòng sửa hoặc hủy giao dịch thu tiền liên quan trước.`
     );
   }
 
@@ -58,14 +65,34 @@ export function recomputeMemberFifo(
     ...ob,
     remainingAmount: ob.amount,
   }));
+  const obById = new Map(sortedObligations.map((ob) => [ob.id, ob]));
 
-  const sortedPayments = sortPaymentsChronologically(memberPayments);
   const allocations: PaymentAllocation[] = [];
 
-  for (const payment of sortedPayments) {
+  // 1. Direct 1-to-1 allocation for penalty payments
+  for (const payment of sortPaymentsChronologically(penaltyPayments)) {
+    const linked = payment.linkedObligationId ? obById.get(payment.linkedObligationId) : undefined;
+    if (!linked) {
+      throw new Error(`Lỗi phân bổ khoản phạt cho ${memberName}: thiếu nghĩa vụ phạt liên kết.`);
+    }
+    const allocate = Math.min(payment.amount, linked.remainingAmount);
+    linked.remainingAmount -= allocate;
+    allocations.push({
+      id: generateId(),
+      paymentId: payment.id,
+      obligationId: linked.id,
+      allocatedAmount: allocate,
+    });
+  }
+
+  // 2. FIFO allocation for match payments
+  const sortedMatchPayments = sortPaymentsChronologically(matchPayments);
+  const sortedMatchObs = sortedObligations.filter((ob) => (ob.sourceType ?? 'MATCH') === 'MATCH');
+
+  for (const payment of sortedMatchPayments) {
     let remainingToAllocate = payment.amount;
 
-    for (const obligation of sortedObligations) {
+    for (const obligation of sortedMatchObs) {
       if (remainingToAllocate <= 0) break;
       if (obligation.remainingAmount <= 0) continue;
 
